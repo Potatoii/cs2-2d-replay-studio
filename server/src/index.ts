@@ -1,3 +1,4 @@
+import compression from 'compression';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
@@ -16,6 +17,16 @@ ensureDataDirs();
 
 const app = express();
 app.use(cors());
+app.use(
+  compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      // 跳过 SSE 事件流，避免压缩缓冲延迟
+      if (req.path === '/api/exports/events') return false;
+      return compression.filter(req, res);
+    },
+  })
+);
 app.use(express.json({ limit: '10mb' }));
 
 // API 路由

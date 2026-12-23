@@ -25,7 +25,8 @@ RUN apt-get update \
 
 ENV NODE_ENV=production \
     PORT=3001 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    RAYON_NUM_THREADS=2
 
 COPY server/package*.json ./server/
 RUN npm --prefix server ci --omit=dev && npm cache clean --force

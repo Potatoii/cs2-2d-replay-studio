@@ -10,12 +10,14 @@
   },
   "dependencies": {
     "@laihoe/demoparser2": "^0.42.3",
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "multer": "^2.0.1",
     "uuid": "^11.1.0"
   },
   "devDependencies": {
+    "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.2",
     "@types/multer": "^2.0.0",

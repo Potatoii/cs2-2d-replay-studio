@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import {
-  parseEvent,
+  listGameEvents,
+  parseEvents,
   parseGrenades,
   parseTicks,
 } from '@laihoe/demoparser2';
@@ -33,6 +34,7 @@ const REPLAY_CACHE_VERSION = 6;
 const SAMPLE_STEP = 8; // 8 Hz (每 8 tick 一帧，前端 60fps 线性插值极丝滑)
 
 interface RawEventRow {
+  event_name?: string;
   tick?: number;
   round?: number;
   winner?: string;
@@ -334,14 +336,67 @@ async function buildReplay(demo: ParsedDemo): Promise<ReplayData> {
     return idx;
   };
 
-  // 2. 提取回合事件边界
-  const freezeEnds = ((parseEvent(filePath, 'round_freeze_end') as RawEventRow[]) || [])
-    .filter((e) => typeof e.tick === 'number')
-    .sort((a, b) => (a.tick || 0) - (b.tick || 0));
+  // 2. 一次性批量提取全部所需事件（避免 22 次重复全核扫描大体积 Demo）
+  const TARGET_EVENTS = [
+    'round_freeze_end',
+    'round_end',
+    'player_death',
+    'weapon_fire',
+    'smokegrenade_detonate',
+    'smokegrenade_expired',
+    'inferno_startburn',
+    'inferno_expire',
+    'inferno_extinguish',
+    'decoy_started',
+    'decoy_detonate',
+    'flashbang_detonate',
+    'hegrenade_detonate',
+    'bomb_planted',
+    'bomb_dropped',
+    'bomb_pickup',
+    'bomb_defused',
+    'bomb_exploded',
+    'bomb_beginplant',
+    'bomb_begindefuse',
+    'weapon_reload',
+    'player_hurt',
+  ];
 
-  const roundEndsRaw = ((parseEvent(filePath, 'round_end') as RawEventRow[]) || [])
-    .filter((e) => typeof e.tick === 'number')
-    .sort((a, b) => (a.tick || 0) - (b.tick || 0));
+  const eventsByName = new Map<string, RawEventRow[]>();
+  try {
+    const available = new Set<string>(listGameEvents(filePath) || []);
+    const wanted = TARGET_EVENTS.filter((name) => available.has(name));
+    if (wanted.length > 0) {
+      const allEvents = (parseEvents(filePath, wanted, [
+        'X',
+        'Y',
+        'Z',
+        'yaw',
+        'team_num',
+        'has_defuser',
+      ]) as RawEventRow[]) || [];
+      for (const ev of allEvents) {
+        if (typeof ev.tick !== 'number' || !ev.event_name) continue;
+        let bucket = eventsByName.get(ev.event_name);
+        if (!bucket) {
+          bucket = [];
+          eventsByName.set(ev.event_name, bucket);
+        }
+        bucket.push(ev);
+      }
+    }
+  } catch {
+    // fallback empty buckets handled below
+  }
+
+  const getBucket = (name: string): RawEventRow[] => eventsByName.get(name) || [];
+
+  const freezeEnds = [...getBucket('round_freeze_end')].sort(
+    (a, b) => (a.tick || 0) - (b.tick || 0)
+  );
+  const roundEndsRaw = [...getBucket('round_end')].sort(
+    (a, b) => (a.tick || 0) - (b.tick || 0)
+  );
 
   const roundEnds: RawEventRow[] = [];
   for (const re of roundEndsRaw) {
@@ -500,37 +555,27 @@ async function buildReplay(demo: ParsedDemo): Promise<ReplayData> {
     arr.push(tuple);
   }
 
-  // 4. 解析所有游戏事件（击杀、开火、烟/火/闪/雷、C4、飞行轨迹）
-  const safeParseEvent = (name: string, playerProps?: string[]): RawEventRow[] => {
-    try {
-      return ((parseEvent(filePath, name, playerProps) as RawEventRow[]) || []).filter(
-        (e) => typeof e.tick === 'number'
-      );
-    } catch {
-      return [];
-    }
-  };
-
-  const rawKills = safeParseEvent('player_death', ['X', 'Y', 'team_num']);
-  const rawFires = safeParseEvent('weapon_fire', ['X', 'Y', 'yaw']);
-  const rawSmokeStart = safeParseEvent('smokegrenade_detonate');
-  const rawSmokeEnd = safeParseEvent('smokegrenade_expired');
-  const rawInfernoStart = safeParseEvent('inferno_startburn');
-  const rawInfernoEnd = safeParseEvent('inferno_expire');
-  const rawInfernoExt = safeParseEvent('inferno_extinguish');
-  const rawDecoyStart = safeParseEvent('decoy_started');
-  const rawDecoyEnd = safeParseEvent('decoy_detonate');
-  const rawFlash = safeParseEvent('flashbang_detonate');
-  const rawHe = safeParseEvent('hegrenade_detonate');
-  const rawBombPlanted = safeParseEvent('bomb_planted', ['X', 'Y', 'Z']);
-  const rawBombDropped = safeParseEvent('bomb_dropped', ['X', 'Y', 'Z']);
-  const rawBombPickup = safeParseEvent('bomb_pickup', ['X', 'Y', 'Z']);
-  const rawBombDefused = safeParseEvent('bomb_defused', ['X', 'Y', 'Z']);
-  const rawBombExploded = safeParseEvent('bomb_exploded', ['X', 'Y', 'Z']);
-  const rawBombBeginPlant = safeParseEvent('bomb_beginplant', ['X', 'Y']);
-  const rawBombBeginDefuse = safeParseEvent('bomb_begindefuse', ['X', 'Y', 'has_defuser']);
-  const rawReloads = safeParseEvent('weapon_reload');
-  const rawHurt = safeParseEvent('player_hurt');
+  // 4. 从批量事件分桶中直接读取全部游戏事件（零额外文件重扫）
+  const rawKills = getBucket('player_death');
+  const rawFires = getBucket('weapon_fire');
+  const rawSmokeStart = getBucket('smokegrenade_detonate');
+  const rawSmokeEnd = getBucket('smokegrenade_expired');
+  const rawInfernoStart = getBucket('inferno_startburn');
+  const rawInfernoEnd = getBucket('inferno_expire');
+  const rawInfernoExt = getBucket('inferno_extinguish');
+  const rawDecoyStart = getBucket('decoy_started');
+  const rawDecoyEnd = getBucket('decoy_detonate');
+  const rawFlash = getBucket('flashbang_detonate');
+  const rawHe = getBucket('hegrenade_detonate');
+  const rawBombPlanted = getBucket('bomb_planted');
+  const rawBombDropped = getBucket('bomb_dropped');
+  const rawBombPickup = getBucket('bomb_pickup');
+  const rawBombDefused = getBucket('bomb_defused');
+  const rawBombExploded = getBucket('bomb_exploded');
+  const rawBombBeginPlant = getBucket('bomb_beginplant');
+  const rawBombBeginDefuse = getBucket('bomb_begindefuse');
+  const rawReloads = getBucket('weapon_reload');
+  const rawHurt = getBucket('player_hurt');
 
   // 道具飞行轨迹（按单次投掷精确分段，彻底修复长局跨回合复用 grenade_entity_id 导致轨迹丢失/拼接）
   const grenadeTracksAll: Array<{

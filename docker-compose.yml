@@ -12,9 +12,12 @@ services:
       - NODE_ENV=production
       - PORT=3001
       - TZ=${TZ:-Asia/Shanghai}
+      - RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-2}
       - HTTP_PROXY=${HTTP_PROXY:-}
       - HTTPS_PROXY=${HTTPS_PROXY:-}
       - NO_PROXY=${NO_PROXY:-localhost,127.0.0.1}
+    cpus: 2.0
+    cpu_shares: 256
     volumes:
       - ./data:/app/data
     healthcheck:

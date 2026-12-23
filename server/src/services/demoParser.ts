@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import {
-  parseEvent,
+  parseEvents,
   parseHeader,
   parsePlayerInfo,
   parseTicks,
@@ -77,12 +77,10 @@ export function parseDemoFile(
   const serverName = header.server_name ? String(header.server_name).trim() : undefined;
 
   const rawPlayers = (parsePlayerInfo(filePath) as RawPlayerInfo[]) || [];
-  const freezeEnds = ((parseEvent(filePath, 'round_freeze_end') as RawEvent[]) || []).filter(
-    (e) => typeof e.tick === 'number'
-  );
-  const roundEnds = ((parseEvent(filePath, 'round_end') as RawEvent[]) || []).filter(
-    (e) => typeof e.tick === 'number'
-  );
+  const roundEvents = ((parseEvents(filePath, ['round_freeze_end', 'round_end']) as RawEvent[]) || [])
+    .filter((e) => typeof e.tick === 'number');
+  const freezeEnds = roundEvents.filter((e) => e.event_name === 'round_freeze_end');
+  const roundEnds = roundEvents.filter((e) => e.event_name === 'round_end');
 
   freezeEnds.sort((a, b) => (a.tick || 0) - (b.tick || 0));
   roundEnds.sort((a, b) => (a.tick || 0) - (b.tick || 0));
