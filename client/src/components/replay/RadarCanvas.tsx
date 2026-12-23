@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { Play } from 'lucide-react';
 import type {
   PovFilter,
@@ -8,7 +8,9 @@ import type {
 } from '../../types';
 import {
   RADAR_SIZE,
+  getActiveBombAction,
   getBombState,
+  interpolatePlayers,
   isPlayerReloading,
   shortWeaponName,
   teamColor,
@@ -24,10 +26,19 @@ interface Stroke {
   color: string;
 }
 
+interface CachedWeaponSprite {
+  canvas: HTMLCanvasElement;
+  natW: number;
+  natH: number;
+  pad: number;
+}
+
 interface RadarCanvasProps {
   replay: ReplayData;
   round: ReplayRoundData;
   currentTick: number;
+  tickRef?: MutableRefObject<number>;
+  subscribeTick?: (listener: (tick: number) => void) => () => void;
   activeBombAction: ActiveBombActionState | null;
   players: InterpolatedPlayer[];
   playing: boolean;
@@ -49,6 +60,8 @@ export function RadarCanvas({
   replay,
   round,
   currentTick,
+  tickRef,
+  subscribeTick,
   activeBombAction,
   players,
   playing,
@@ -70,7 +83,11 @@ export function RadarCanvas({
   const radarImgRef = useRef<HTMLImageElement | null>(null);
   const lowerImgRef = useRef<HTMLImageElement | null>(null);
   const avatarCacheRef = useRef<Map<number, HTMLImageElement>>(new Map());
-  const weaponIconCacheRef = useRef<Map<string, HTMLImageElement | 'loading' | 'error'>>(new Map());
+  const weaponSpriteCacheRef = useRef<Map<string, CachedWeaponSprite | 'loading' | 'error'>>(
+    new Map()
+  );
+  const lastPlayersRef = useRef<InterpolatedPlayer[]>(players);
+  const drawFrameRef = useRef<(tick: number) => void>(() => {});
   const [iconRevision, setIconRevision] = useState(0);
   const [radarRevision, setRadarRevision] = useState(0);
   const [renderVersion, setRenderVersion] = useState(0);
@@ -80,20 +97,41 @@ export function RadarCanvas({
     setRenderVersion((v) => v + 1);
   }, []);
 
-  const getWeaponIconImage = (iconKey: string | null): HTMLImageElement | null => {
+  const getWeaponSprite = (iconKey: string | null): CachedWeaponSprite | null => {
     if (!iconKey) return null;
-    const cache = weaponIconCacheRef.current;
+    const cache = weaponSpriteCacheRef.current;
     const existing = cache.get(iconKey);
-    if (existing instanceof HTMLImageElement) {
-      return existing.complete && existing.naturalWidth > 0 ? existing : null;
+    if (existing && typeof existing === 'object' && 'canvas' in existing) {
+      return existing;
     }
     if (existing === 'loading' || existing === 'error') return null;
 
     cache.set(iconKey, 'loading');
     const img = new Image();
     img.onload = () => {
-      cache.set(iconKey, img);
-      setIconRevision((v) => v + 1);
+      try {
+        const natW = img.naturalWidth || 64;
+        const natH = img.naturalHeight || 24;
+        const bakeH = 48;
+        const bakeW = Math.max(16, Math.round((natW / natH) * bakeH));
+        const pad = 8;
+        const off = document.createElement('canvas');
+        off.width = bakeW + pad * 2;
+        off.height = bakeH + pad * 2;
+        const octx = off.getContext('2d');
+        if (octx) {
+          // 仅在 SVG 首次加载时烘焙一次黑色外阴影，彻底消除每帧 shadowBlur 与矢量重栅格化
+          octx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+          octx.shadowBlur = 4;
+          octx.shadowOffsetX = 0;
+          octx.shadowOffsetY = 1.5;
+          octx.drawImage(img, pad, pad, bakeW, bakeH);
+        }
+        cache.set(iconKey, { canvas: off, natW: bakeW, natH: bakeH, pad });
+        setIconRevision((v) => v + 1);
+      } catch {
+        cache.set(iconKey, 'error');
+      }
     };
     img.onerror = () => {
       cache.set(iconKey, 'error');
@@ -198,23 +236,46 @@ export function RadarCanvas({
     };
   };
 
-  // 动态镜头或单玩家跟随目标计算
-  useEffect(() => {
-    const meta = replay.mapMeta;
-    const focused =
-      focusedPlayerIdx !== null
-        ? players.find((p) => p.idx === focusedPlayerIdx && p.alive)
-        : undefined;
+  // 主绘制函数（支持 60fps tickRef 解耦直绘，不再触发 React HUD 60Hz 重渲染）
+  const drawFrame = (tick: number) => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!canvas || !container) return;
 
-    if (settings.followFocused && focused) {
-      const rp = worldToRadar(focused.x, focused.y, meta);
-      targetCamRef.current = {
-        x: Math.max(120, Math.min(RADAR_SIZE - 120, rp.x)),
-        y: Math.max(120, Math.min(RADAR_SIZE - 120, rp.y)),
-        zoom: Math.max(1.8, camRef.current.zoom),
-      };
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (width <= 0 || height <= 0) return;
+
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const tr = replay.tickrate || 64;
+    const meta = replay.mapMeta;
+    const framePlayers = subscribeTick ? interpolatePlayers(round, tick) : players;
+    const frameBombAction = subscribeTick
+      ? getActiveBombAction(round, tick, tr)
+      : activeBombAction;
+    lastPlayersRef.current = framePlayers;
+
+    // 相机目标计算与平滑插值
+    if (settings.followFocused && focusedPlayerIdx !== null) {
+      const focused = framePlayers.find((p) => p.idx === focusedPlayerIdx && p.alive);
+      if (focused) {
+        const rp = worldToRadar(focused.x, focused.y, meta);
+        targetCamRef.current = {
+          x: Math.max(120, Math.min(RADAR_SIZE - 120, rp.x)),
+          y: Math.max(120, Math.min(RADAR_SIZE - 120, rp.y)),
+          zoom: Math.max(1.8, camRef.current.zoom),
+        };
+      }
     } else if (settings.dynamicFraming) {
-      const alivePlayers = players.filter((p) => {
+      const alivePlayers = framePlayers.filter((p) => {
         if (!p.alive) return false;
         if (povFilter === 'ct') return p.teamNum === 3;
         if (povFilter === 't') return p.teamNum === 2;
@@ -239,28 +300,7 @@ export function RadarCanvas({
         targetCamRef.current = { x: cx, y: cy, zoom };
       }
     }
-  }, [players, focusedPlayerIdx, settings.followFocused, settings.dynamicFraming, povFilter, replay.mapMeta]);
 
-  // 主绘制函数
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    const container = containerRef.current;
-    if (!canvas || !container) return;
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const width = container.clientWidth;
-    const height = container.clientHeight;
-    if (width <= 0 || height <= 0) return;
-
-    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-    }
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    // 相机平滑插值
     if (settings.dynamicFraming || (settings.followFocused && focusedPlayerIdx !== null)) {
       const c = camRef.current;
       const t = targetCamRef.current;
@@ -273,8 +313,9 @@ export function RadarCanvas({
     const baseScale = Math.min(width, height) / RADAR_SIZE;
     const scale = baseScale * cam.zoom;
     const iconScale = settings.iconScale || 1;
-    const meta = replay.mapMeta;
-    const tr = replay.tickrate || 64;
+    const currentTick = tick;
+    const playersList = framePlayers;
+    const activeBombAct = frameBombAction;
 
     ctx.save();
     ctx.scale(dpr, dpr);
@@ -539,11 +580,19 @@ export function RadarCanvas({
       );
       ctx.stroke();
 
-      const decoyImg = getWeaponIconImage('decoy');
-      if (decoyImg) {
+      const decoySprite = getWeaponSprite('decoy');
+      if (decoySprite) {
         const dh = 13 * iconScale;
-        const dw = ((decoyImg.naturalWidth || 12) / (decoyImg.naturalHeight || 24)) * dh;
-        ctx.drawImage(decoyImg, pos.x - dw / 2, pos.y - dh / 2, dw, dh);
+        const s = dh / decoySprite.natH;
+        const dw = decoySprite.natW * s;
+        const pd = decoySprite.pad * s;
+        ctx.drawImage(
+          decoySprite.canvas,
+          pos.x - dw / 2 - pd,
+          pos.y - dh / 2 - pd,
+          dw + pd * 2,
+          dh + pd * 2
+        );
       }
 
       ctx.fillStyle = '#ddd6fe';
@@ -633,7 +682,7 @@ export function RadarCanvas({
       for (const f of round.fires) {
         const age = currentTick - f.tick;
         if (age < 0 || age > 10) continue;
-        const pInfo = players.find((pl) => pl.idx === f.playerIdx);
+        const pInfo = playersList.find((pl) => pl.idx === f.playerIdx);
         if (pInfo && !canSeeTeam(pInfo.teamNum)) continue;
         if (strictLayerFilter && pInfo && !matchesActiveLayer(pInfo.z)) continue;
 
@@ -665,7 +714,7 @@ export function RadarCanvas({
           trailPts.push(worldToRadar(tup[1], tup[2], meta));
         }
       }
-      const curFocused = players.find((p) => p.idx === focusedPlayerIdx && p.alive);
+      const curFocused = playersList.find((p) => p.idx === focusedPlayerIdx && p.alive);
       if (curFocused && (!strictLayerFilter || matchesActiveLayer(curFocused.z))) {
         trailPts.push(worldToRadar(curFocused.x, curFocused.y, meta));
       }
@@ -688,8 +737,8 @@ export function RadarCanvas({
     }
 
     // 8. 存活玩家绘制
-    const bombState = getBombState(round, players, currentTick, tr);
-    for (const p of players) {
+    const bombState = getBombState(round, playersList, currentTick, tr);
+    for (const p of playersList) {
       if (!p.alive) continue;
       if (!canSeeTeam(p.teamNum)) continue;
 
@@ -800,9 +849,9 @@ export function RadarCanvas({
       }
 
       // 下包 / 拆包实时进度弧环
-      if (activeBombAction && activeBombAction.playerIdx === p.idx) {
+      if (activeBombAct && activeBombAct.playerIdx === p.idx) {
         const ringR = r + 7;
-        const arcColor = activeBombAction.type === 'plant' ? '#f97316' : '#38bdf8';
+        const arcColor = activeBombAct.type === 'plant' ? '#f97316' : '#38bdf8';
         ctx.strokeStyle = 'rgba(15, 23, 42, 0.8)';
         ctx.lineWidth = 4.5;
         ctx.beginPath();
@@ -818,7 +867,7 @@ export function RadarCanvas({
           pos.y,
           ringR,
           -Math.PI / 2,
-          -Math.PI / 2 + activeBombAction.progress * Math.PI * 2
+          -Math.PI / 2 + activeBombAct.progress * Math.PI * 2
         );
         ctx.stroke();
 
@@ -827,7 +876,7 @@ export function RadarCanvas({
         ctx.textAlign = 'center';
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(11,14,20,0.95)';
-        const actText = `${activeBombAction.type === 'plant' ? '下包' : '拆包'} ${activeBombAction.remainingSec.toFixed(1)}s`;
+        const actText = `${activeBombAct.type === 'plant' ? '下包' : '拆包'} ${activeBombAct.remainingSec.toFixed(1)}s`;
         ctx.strokeText(actText, pos.x, pos.y + ringR + 11);
         ctx.fillText(actText, pos.x, pos.y + ringR + 11);
       }
@@ -848,7 +897,7 @@ export function RadarCanvas({
         const activeRaw = replay.weapons[p.activeWeaponIdx] || '';
         const wName = shortWeaponName(activeRaw);
         const iconKey = weaponToCs2IconKey(activeRaw);
-        const wImg = settings.showWeapons ? getWeaponIconImage(iconKey) : null;
+        const wSprite = settings.showWeapons ? getWeaponSprite(iconKey) : null;
         const maxClip = getWeaponMaxClip(activeRaw);
         const reloading = isPlayerReloading(
           round,
@@ -870,7 +919,7 @@ export function RadarCanvas({
           ctx.fillText(info.name, pos.x, yBase);
         }
 
-        if (settings.showWeapons && (wImg || wName)) {
+        if (settings.showWeapons && (wSprite || wName)) {
           const iconBottomY = settings.showNames ? yBase - 13 * iconScale : yBase - 2;
           const ammoText = reloading ? '↻' : p.ammo >= 0 ? String(p.ammo) : '';
           const ammoColor = reloading
@@ -879,9 +928,9 @@ export function RadarCanvas({
               ? '#fb7185'
               : '#f8fafc';
 
-          if (wImg) {
-            const natW = wImg.naturalWidth || 64;
-            const natH = wImg.naturalHeight || 24;
+          if (wSprite) {
+            const natW = wSprite.natW;
+            const natH = wSprite.natH;
             const targetH = (isFocused ? 16 : 13.5) * iconScale;
             const maxW = (isFocused ? 46 : 38) * iconScale;
             let drawH = targetH;
@@ -890,6 +939,8 @@ export function RadarCanvas({
               drawW = maxW;
               drawH = (natH / natW) * drawW;
             }
+            const spriteScale = drawH / natH;
+            const padDraw = wSprite.pad * spriteScale;
 
             let ammoW = 0;
             const gap = ammoText ? 4 * iconScale : 0;
@@ -900,14 +951,14 @@ export function RadarCanvas({
             const totalW = drawW + gap + ammoW;
             const startX = pos.x - totalW / 2;
 
-            ctx.save();
-            // 黑色外阴影保证原版白色武器剪影在亮色沙地背景上依然极其清晰
-            ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
-            ctx.shadowBlur = 3;
-            ctx.shadowOffsetX = 0;
-            ctx.shadowOffsetY = 1;
-            ctx.drawImage(wImg, startX, iconBottomY - drawH, drawW, drawH);
-            ctx.restore();
+            // 直接绘制预烘焙带阴影的位图精灵，零 shadowBlur / 零 SVG 矢量重栅格化
+            ctx.drawImage(
+              wSprite.canvas,
+              startX - padDraw,
+              iconBottomY - drawH - padDraw,
+              drawW + padDraw * 2,
+              drawH + padDraw * 2
+            );
 
             if (ammoText) {
               ctx.save();
@@ -1031,10 +1082,26 @@ export function RadarCanvas({
     }
 
     ctx.restore();
+  };
+
+  drawFrameRef.current = drawFrame;
+
+  // 订阅 60fps 帧 tick，直绘 Canvas 不走 React setState
+  useEffect(() => {
+    if (!subscribeTick) return;
+    return subscribeTick((nextTick) => {
+      drawFrameRef.current(nextTick);
+    });
+  }, [subscribeTick]);
+
+  // 非 tick 状态变更或暂停状态下交互/重绘
+  useEffect(() => {
+    drawFrameRef.current(tickRef ? tickRef.current : currentTick);
   }, [
     replay,
     round,
     currentTick,
+    tickRef,
     activeBombAction,
     players,
     activeLayer,
@@ -1115,7 +1182,7 @@ export function RadarCanvas({
       const pt = screenToRadar(e.clientX, e.clientY);
       let hitIdx: number | null = null;
       let bestDist = 24 * (settings.iconScale || 1);
-      for (const p of players) {
+      for (const p of lastPlayersRef.current) {
         if (!p.alive) continue;
         const rp = worldToRadar(p.x, p.y, replay.mapMeta);
         const dist = Math.hypot(rp.x - pt.x, rp.y - pt.y);
@@ -1168,7 +1235,7 @@ export function RadarCanvas({
       />
 
       {layerBadge && (
-        <div className="pointer-events-none absolute left-3 top-3 z-10 rounded-lg border border-slate-700/80 bg-slate-950/85 px-2.5 py-1 font-mono text-[11px] font-bold tracking-wider text-slate-100 shadow-lg backdrop-blur-sm">
+        <div className="pointer-events-none absolute left-3 top-3 z-10 rounded-lg border border-slate-700/80 bg-slate-950/90 px-2.5 py-1 font-mono text-[11px] font-bold tracking-wider text-slate-100 shadow-lg">
           {layerBadge}
         </div>
       )}
@@ -1177,7 +1244,7 @@ export function RadarCanvas({
         <button
           type="button"
           onClick={onTogglePlay}
-          className="pointer-events-auto absolute left-1/2 top-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-slate-950/70 text-white shadow-2xl ring-2 ring-white/30 backdrop-blur-sm transition hover:scale-110 hover:bg-[#5B9BD5]/85"
+          className="pointer-events-auto absolute left-1/2 top-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-slate-950/80 text-white shadow-2xl ring-2 ring-white/30 transition hover:scale-110 hover:bg-[#5B9BD5]/90"
           title="播放 / 暂停 (Space)"
         >
           <Play className="ml-1 h-7 w-7 fill-current" />

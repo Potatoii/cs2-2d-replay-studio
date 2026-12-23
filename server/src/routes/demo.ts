@@ -1,8 +1,51 @@
 import fs from 'fs';
 import path from 'path';
-import { Router } from 'express';
+import zlib from 'zlib';
+import { promisify } from 'util';
+import express, { Router } from 'express';
 import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
+
+const gunzipAsync = promisify(zlib.gunzip);
+const MAX_DEMO_SIZE_BYTES = 1024 * 1024 * 1024; // 1 GB
+const CHUNK_SESSION_TTL_MS = 30 * 60 * 1000; // 30 min
+
+interface ChunkUploadSession {
+  uploadId: string;
+  originalName: string;
+  fileSize: number;
+  expectedChunks: number;
+  receivedChunks: number;
+  rawBytes: number;
+  tmpPath: string;
+  createdAt: number;
+  lastActivityAt: number;
+}
+
+const chunkSessions = new Map<string, ChunkUploadSession>();
+
+function removeChunkSession(uploadId: string, unlinkTmp = true): ChunkUploadSession | undefined {
+  const session = chunkSessions.get(uploadId);
+  if (!session) return undefined;
+  chunkSessions.delete(uploadId);
+  if (unlinkTmp) {
+    try {
+      if (fs.existsSync(session.tmpPath)) fs.unlinkSync(session.tmpPath);
+    } catch {
+      // ignore
+    }
+  }
+  return session;
+}
+
+function cleanupStaleChunkSessions(): void {
+  const now = Date.now();
+  for (const [id, session] of chunkSessions.entries()) {
+    if (now - session.lastActivityAt > CHUNK_SESSION_TTL_MS) {
+      removeChunkSession(id, true);
+    }
+  }
+}
 import {
   UPLOADS_DIR,
   WORKSPACE_ROOT,
@@ -72,6 +115,142 @@ demoRouter.get('/workspace', (_req, res) => {
 
 demoRouter.get('/', (_req, res) => {
   res.json({ demos: loadDemos() });
+});
+
+demoRouter.post('/upload/chunk/init', (req, res) => {
+  cleanupStaleChunkSessions();
+  const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
+  const fileSize = Number(req.body?.fileSize);
+  const totalChunks = Number(req.body?.totalChunks);
+
+  if (!fileName || !fileName.toLowerCase().endsWith('.dem')) {
+    res.status(400).json({ error: '仅支持上传 .dem 格式的 CS2 Demo 文件' });
+    return;
+  }
+  if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_DEMO_SIZE_BYTES) {
+    res.status(400).json({ error: '无效的文件大小（最大支持 1 GB）' });
+    return;
+  }
+  if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 4096) {
+    res.status(400).json({ error: '无效的分片数量' });
+    return;
+  }
+
+  ensureDataDirs();
+  const uploadId = uuidv4();
+  const tmpPath = path.join(UPLOADS_DIR, `chunk_${uploadId}.part`);
+  fs.writeFileSync(tmpPath, '');
+
+  const now = Date.now();
+  chunkSessions.set(uploadId, {
+    uploadId,
+    originalName: path.basename(fileName),
+    fileSize,
+    expectedChunks: totalChunks,
+    receivedChunks: 0,
+    rawBytes: 0,
+    tmpPath,
+    createdAt: now,
+    lastActivityAt: now,
+  });
+
+  res.json({ uploadId });
+});
+
+demoRouter.post(
+  '/upload/chunk/:uploadId',
+  express.raw({ type: 'application/octet-stream', limit: '8mb' }),
+  async (req, res) => {
+    const uploadId = req.params.uploadId;
+    const session = chunkSessions.get(uploadId);
+    if (!session) {
+      res.status(404).json({ error: '上传会话不存在或已过期' });
+      return;
+    }
+
+    const chunkIndex = Number(req.headers['x-chunk-index']);
+    if (!Number.isInteger(chunkIndex) || chunkIndex !== session.receivedChunks) {
+      res.status(409).json({
+        error: `分片顺序不匹配（期望 ${session.receivedChunks}，收到 ${chunkIndex}）`,
+      });
+      return;
+    }
+
+    if (!Buffer.isBuffer(req.body)) {
+      res.status(400).json({ error: '分片数据格式无效' });
+      return;
+    }
+
+    try {
+      const isGzip = String(req.headers['x-chunk-compressed'] || '').toLowerCase() === 'gzip';
+      const rawBuf = isGzip ? await gunzipAsync(req.body) : req.body;
+
+      if (session.rawBytes + rawBuf.length > MAX_DEMO_SIZE_BYTES) {
+        removeChunkSession(uploadId, true);
+        res.status(413).json({ error: '文件超过 1 GB 上限' });
+        return;
+      }
+
+      await fs.promises.appendFile(session.tmpPath, rawBuf);
+      session.receivedChunks += 1;
+      session.rawBytes += rawBuf.length;
+      session.lastActivityAt = Date.now();
+
+      res.json({
+        ok: true,
+        receivedChunks: session.receivedChunks,
+        rawBytes: session.rawBytes,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: `写入分片失败: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+);
+
+demoRouter.post('/upload/chunk/:uploadId/complete', (req, res) => {
+  const uploadId = req.params.uploadId;
+  const session = chunkSessions.get(uploadId);
+  if (!session) {
+    res.status(404).json({ error: '上传会话不存在或已过期' });
+    return;
+  }
+  if (session.receivedChunks !== session.expectedChunks) {
+    res.status(400).json({
+      error: `分片未传完（已收 ${session.receivedChunks}/${session.expectedChunks}）`,
+    });
+    return;
+  }
+
+  removeChunkSession(uploadId, false);
+  const finalPath = path.join(UPLOADS_DIR, `${Date.now()}_${uuidv4().slice(0, 8)}.dem`);
+  let moved = false;
+
+  try {
+    fs.renameSync(session.tmpPath, finalPath);
+    moved = true;
+    const parsed = parseDemoFile(finalPath, session.originalName, 'upload');
+    const demos = loadDemos();
+    demos.unshift(parsed);
+    saveDemos(demos);
+    res.json({ demo: parsed });
+  } catch (err) {
+    const cleanupPath = moved ? finalPath : session.tmpPath;
+    try {
+      if (fs.existsSync(cleanupPath)) fs.unlinkSync(cleanupPath);
+    } catch {
+      // ignore
+    }
+    res.status(400).json({
+      error: `解析 Demo 失败: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+});
+
+demoRouter.delete('/upload/chunk/:uploadId', (req, res) => {
+  removeChunkSession(req.params.uploadId, true);
+  res.json({ ok: true });
 });
 
 demoRouter.get('/:id', (req, res) => {

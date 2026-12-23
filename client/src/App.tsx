@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   deleteDemo,
   fetchDemoReplay,
@@ -8,6 +8,7 @@ import {
   importLocalDemo,
   updateEnvConfig,
   uploadDemo,
+  type UploadProgressInfo,
 } from './api';
 import { DemoImporter } from './components/DemoImporter';
 import { Header } from './components/Header';
@@ -36,7 +37,19 @@ export default function App() {
   const [showReplay, setShowReplay] = useState(false);
 
   const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadInfo, setUploadInfo] = useState<UploadProgressInfo | null>(null);
+  const [uploadSpeedMBps, setUploadSpeedMBps] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('cs2_upload_speed_mbps'));
+      if ([0, 10, 20, 50].includes(saved) && window.localStorage.getItem('cs2_upload_speed_mbps') !== null) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 20;
+  });
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const [parsingLocalName, setParsingLocalName] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -64,21 +77,53 @@ export default function App() {
     void loadInitialData();
   }, [loadInitialData]);
 
+  const handleChangeUploadSpeed = (speed: number) => {
+    setUploadSpeedMBps(speed);
+    try {
+      window.localStorage.setItem('cs2_upload_speed_mbps', String(speed));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCancelUpload = () => {
+    uploadAbortRef.current?.abort();
+  };
+
   const handleUploadFile = async (file: File) => {
     setImportError(null);
     setUploading(true);
-    setUploadProgress(0);
+    setUploadInfo({
+      percent: 0,
+      phase: 'uploading',
+      wireSpeedMBps: 0,
+      effectiveSpeedMBps: 0,
+      uploadedRawBytes: 0,
+      totalRawBytes: file.size,
+      uploadedWireBytes: 0,
+      compressed: false,
+    });
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     try {
-      const demo = await uploadDemo(file, (pct) => setUploadProgress(pct));
+      const demo = await uploadDemo(file, (info) => setUploadInfo(info), {
+        maxWireMBps: uploadSpeedMBps,
+        signal: controller.signal,
+      });
       setCurrentDemo(demo);
       setReplayData(null);
       setHistoryDemos((prev) => [demo, ...prev.filter((d) => d.id !== demo.id)]);
       showToast('ok', `已解析 ${demo.fileName}（${demo.teams.ct.length + demo.teams.t.length} 名玩家）`);
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : '上传解析失败');
+      if (controller.signal.aborted) {
+        showToast('ok', '已取消上传');
+      } else {
+        setImportError(err instanceof Error ? err.message : '上传解析失败');
+      }
     } finally {
+      uploadAbortRef.current = null;
       setUploading(false);
-      setUploadProgress(0);
+      setUploadInfo(null);
     }
   };
 
@@ -168,10 +213,13 @@ export default function App() {
             workspaceFiles={workspaceFiles}
             historyDemos={historyDemos}
             uploading={uploading}
-            uploadProgress={uploadProgress}
+            uploadInfo={uploadInfo}
+            uploadSpeedMBps={uploadSpeedMBps}
             parsingLocalName={parsingLocalName}
             error={importError}
             onUploadFile={handleUploadFile}
+            onCancelUpload={handleCancelUpload}
+            onChangeUploadSpeed={handleChangeUploadSpeed}
             onImportLocal={handleImportLocal}
             onSelectHistory={(d) => {
               setCurrentDemo(d);

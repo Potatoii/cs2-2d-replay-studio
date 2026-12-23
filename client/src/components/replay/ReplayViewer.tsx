@@ -103,6 +103,27 @@ export function ReplayViewer({
 
   const tickRef = useRef(initialTick);
   tickRef.current = currentTick;
+  const tickListenersRef = useRef<Set<(tick: number) => void>>(new Set());
+  const lastHudSyncRef = useRef(0);
+
+  const subscribeTick = useCallback((listener: (tick: number) => void) => {
+    tickListenersRef.current.add(listener);
+    return () => {
+      tickListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const emitTick = useCallback((next: number, forceHud = false) => {
+    tickRef.current = next;
+    for (const listener of tickListenersRef.current) {
+      listener(next);
+    }
+    const now = performance.now();
+    if (forceHud || now - lastHudSyncRef.current >= 100) {
+      lastHudSyncRef.current = now;
+      setCurrentTick(next);
+    }
+  }, []);
 
   const goToRound = useCallback(
     (idx: number) => {
@@ -110,13 +131,12 @@ export function ReplayViewer({
       setRoundIdx(clamped);
       const r = replay.rounds[clamped];
       const nextTick = settings.skipFreezeTime ? r.freezeEndTick : r.startTick;
-      tickRef.current = nextTick;
-      setCurrentTick(nextTick);
+      emitTick(nextTick, true);
     },
-    [replay.rounds, settings.skipFreezeTime]
+    [replay.rounds, settings.skipFreezeTime, emitTick]
   );
 
-  // 60 FPS 主动画循环
+  // 60 FPS 主动画循环（Canvas 直绘 60fps，React HUD 节流 ~10Hz 更新）
   useEffect(() => {
     if (!playing || !round) return;
     let rafId = 0;
@@ -131,20 +151,19 @@ export function ReplayViewer({
         if (roundIdx + 1 < replay.rounds.length) {
           goToRound(roundIdx + 1);
         } else {
-          setCurrentTick(round.displayEndTick);
+          emitTick(round.displayEndTick, true);
           setPlaying(false);
         }
         return;
       }
 
-      tickRef.current = next;
-      setCurrentTick(next);
+      emitTick(next, false);
       rafId = requestAnimationFrame(step);
     };
 
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
-  }, [playing, speed, roundIdx, round, replay.tickrate, replay.rounds.length, goToRound]);
+  }, [playing, speed, roundIdx, round, replay.tickrate, replay.rounds.length, goToRound, emitTick]);
 
   // 当前插值后的 10 名玩家
   const livePlayers = useMemo(() => {
@@ -220,6 +239,7 @@ export function ReplayViewer({
       const key = e.key.toLowerCase();
       if (e.code === 'Space') {
         e.preventDefault();
+        emitTick(tickRef.current, true);
         setPlaying((p) => !p);
       } else if (key === 'q') {
         setSpeed((cur) => {
@@ -234,9 +254,9 @@ export function ReplayViewer({
           return SPEEDS[Math.min(SPEEDS.length - 1, i + 1)];
         });
       } else if (key === 'a') {
-        setCurrentTick((t) => Math.max(round.startTick, t - replay.tickrate * 5));
+        emitTick(Math.max(round.startTick, tickRef.current - replay.tickrate * 5), true);
       } else if (key === 'd') {
-        setCurrentTick((t) => Math.min(round.displayEndTick, t + replay.tickrate * 5));
+        emitTick(Math.min(round.displayEndTick, tickRef.current + replay.tickrate * 5), true);
       } else if (key === 'z') {
         goToRound(roundIdx - 1);
       } else if (key === 'x') {
@@ -253,7 +273,7 @@ export function ReplayViewer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [round, roundIdx, replay.tickrate, goToRound, showStats, showSettings, focusedPlayerIdx]);
+  }, [round, roundIdx, replay.tickrate, goToRound, emitTick, showStats, showSettings, focusedPlayerIdx]);
 
   if (!round) {
     return (
@@ -356,7 +376,7 @@ export function ReplayViewer({
   return (
     <div className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-[#0a0e16]">
       {/* 顶部 HUD */}
-      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-800/80 bg-[#0b0f18]/95 px-4 backdrop-blur-md">
+      <header className="relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-800/80 bg-[#0b0f18]/95 px-4">
         {/* 左：返回 + 地图信息 */}
         <div className="flex items-center gap-3">
           <button
@@ -480,6 +500,8 @@ export function ReplayViewer({
                 replay={replay}
                 round={round}
                 currentTick={currentTick}
+                tickRef={tickRef}
+                subscribeTick={subscribeTick}
                 activeBombAction={activeBombAction}
                 players={livePlayers}
                 playing={playing}
@@ -492,13 +514,18 @@ export function ReplayViewer({
                 povFilter={povFilter}
                 focusedPlayerIdx={focusedPlayerIdx}
                 settings={settings}
-                onTogglePlay={() => setPlaying((p) => !p)}
+                onTogglePlay={() => {
+                  emitTick(tickRef.current, true);
+                  setPlaying((p) => !p);
+                }}
                 onSelectPlayer={(idx) => setFocusedPlayerIdx(idx)}
               />
               <RadarCanvas
                 replay={replay}
                 round={round}
                 currentTick={currentTick}
+                tickRef={tickRef}
+                subscribeTick={subscribeTick}
                 activeBombAction={activeBombAction}
                 players={livePlayers}
                 playing={playing}
@@ -512,7 +539,10 @@ export function ReplayViewer({
                 povFilter={povFilter}
                 focusedPlayerIdx={focusedPlayerIdx}
                 settings={settings}
-                onTogglePlay={() => setPlaying((p) => !p)}
+                onTogglePlay={() => {
+                  emitTick(tickRef.current, true);
+                  setPlaying((p) => !p);
+                }}
                 onSelectPlayer={(idx) => setFocusedPlayerIdx(idx)}
               />
             </div>
@@ -521,6 +551,8 @@ export function ReplayViewer({
               replay={replay}
               round={round}
               currentTick={currentTick}
+              tickRef={tickRef}
+              subscribeTick={subscribeTick}
               activeBombAction={activeBombAction}
               players={livePlayers}
               playing={playing}
@@ -531,14 +563,17 @@ export function ReplayViewer({
               povFilter={povFilter}
               focusedPlayerIdx={focusedPlayerIdx}
               settings={settings}
-              onTogglePlay={() => setPlaying((p) => !p)}
+              onTogglePlay={() => {
+                emitTick(tickRef.current, true);
+                setPlaying((p) => !p);
+              }}
               onSelectPlayer={(idx) => setFocusedPlayerIdx(idx)}
             />
           )}
 
           {/* 顶部赛事风格 下包 / 拆包实时进度条浮窗 */}
           {activeBombAction && (
-            <div className="pointer-events-none absolute left-1/2 top-4 z-20 w-72 -translate-x-1/2 overflow-hidden rounded-xl border border-slate-700/90 bg-slate-950/90 shadow-2xl backdrop-blur-md">
+            <div className="pointer-events-none absolute left-1/2 top-4 z-20 w-72 -translate-x-1/2 overflow-hidden rounded-xl border border-slate-700/90 bg-slate-950/95 shadow-2xl">
               {(() => {
                 const actor = replay.players[activeBombAction.playerIdx];
                 const isPlant = activeBombAction.type === 'plant';
@@ -608,10 +643,10 @@ export function ReplayViewer({
                 return (
                   <div
                     key={`${k.tick}-${i}`}
-                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] backdrop-blur-md ${
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] ${
                       involvesFocused
-                        ? 'border-white/60 bg-slate-950/90 shadow-lg'
-                        : 'border-slate-700/70 bg-slate-950/75'
+                        ? 'border-white/60 bg-slate-950/95 shadow-lg'
+                        : 'border-slate-700/70 bg-slate-950/90'
                     }`}
                   >
                     <span
@@ -660,7 +695,7 @@ export function ReplayViewer({
 
           {/* 画笔颜色选择器 */}
           {drawMode && (
-            <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-700 bg-slate-950/90 px-3 py-1.5 backdrop-blur-md">
+            <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-700 bg-slate-950/95 px-3 py-1.5">
               <span className="text-[11px] font-medium text-slate-300">画笔（右键撤销）</span>
               {DRAW_COLORS.map((c) => (
                 <button
@@ -768,11 +803,11 @@ export function ReplayViewer({
         drawMode={drawMode}
         settings={settings}
         onSelectRound={goToRound}
-        onSeekTick={(t) => {
-          tickRef.current = t;
-          setCurrentTick(t);
+        onSeekTick={(t) => emitTick(t, true)}
+        onTogglePlay={() => {
+          emitTick(tickRef.current, true);
+          setPlaying((p) => !p);
         }}
-        onTogglePlay={() => setPlaying((p) => !p)}
         onSelectSpeed={setSpeed}
         onChangePov={setPovFilter}
         onToggleDraw={() => setDrawMode((d) => !d)}

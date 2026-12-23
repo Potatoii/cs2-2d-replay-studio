@@ -1,16 +1,37 @@
 import { useRef, useState } from 'react';
-import { Upload, FileVideo, FolderOpen, Loader2, ArrowRight, History, Trash2 } from 'lucide-react';
+import {
+  Upload,
+  FileVideo,
+  FolderOpen,
+  Loader2,
+  ArrowRight,
+  History,
+  Trash2,
+  Gauge,
+  X,
+} from 'lucide-react';
+import type { UploadProgressInfo } from '../api';
 import type { ParsedDemo, WorkspaceDemoFile } from '../types';
 import { formatBytes, formatDuration, formatMapName } from '../utils';
+
+const SPEED_PRESETS: Array<{ value: number; label: string; hint: string }> = [
+  { value: 10, label: '柔和 10 MB/s', hint: '看直播推荐' },
+  { value: 20, label: '均衡 20 MB/s', hint: '默认' },
+  { value: 50, label: '高速 50 MB/s', hint: '千兆闲时' },
+  { value: 0, label: '不限速', hint: '可能占满带宽' },
+];
 
 interface DemoImporterProps {
   workspaceFiles: WorkspaceDemoFile[];
   historyDemos: ParsedDemo[];
   uploading: boolean;
-  uploadProgress: number;
+  uploadInfo: UploadProgressInfo | null;
+  uploadSpeedMBps: number;
   parsingLocalName: string | null;
   error: string | null;
   onUploadFile: (file: File) => void;
+  onCancelUpload: () => void;
+  onChangeUploadSpeed: (speedMBps: number) => void;
   onImportLocal: (fileName: string) => void;
   onSelectHistory: (demo: ParsedDemo) => void;
   onDeleteHistory: (id: string) => void;
@@ -20,10 +41,13 @@ export function DemoImporter({
   workspaceFiles,
   historyDemos,
   uploading,
-  uploadProgress,
+  uploadInfo,
+  uploadSpeedMBps,
   parsingLocalName,
   error,
   onUploadFile,
+  onCancelUpload,
+  onChangeUploadSpeed,
   onImportLocal,
   onSelectHistory,
   onDeleteHistory,
@@ -82,16 +106,52 @@ export function DemoImporter({
           {uploading ? (
             <>
               <h2 className="text-xl font-bold text-white">
-                {uploadProgress < 100
-                  ? `正在上传 Demo 文件... ${uploadProgress}%`
-                  : '上传完成，正在解析对局与双阵营玩家...'}
+                {uploadInfo?.phase === 'parsing'
+                  ? '上传完成，正在解析对局与双阵营玩家...'
+                  : `正在分片上传 Demo 文件... ${uploadInfo?.percent ?? 0}%`}
               </h2>
               <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-slate-800">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#5B9BD5] to-[#E6A832] transition-all duration-200"
-                  style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                  style={{ width: `${Math.max(4, uploadInfo?.percent ?? 0)}%` }}
                 />
               </div>
+              {uploadInfo && uploadInfo.totalRawBytes > 0 && (
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 font-mono text-xs text-slate-400">
+                  <span>
+                    已传 {formatBytes(uploadInfo.uploadedRawBytes)} /{' '}
+                    {formatBytes(uploadInfo.totalRawBytes)}
+                  </span>
+                  {uploadInfo.uploadedWireBytes > 0 && (
+                    <span>
+                      · 实际传输 {formatBytes(uploadInfo.uploadedWireBytes)}
+                      {uploadInfo.compressed && uploadInfo.uploadedRawBytes > uploadInfo.uploadedWireBytes
+                        ? ` (Gzip 省 ${Math.round(
+                            (1 - uploadInfo.uploadedWireBytes / uploadInfo.uploadedRawBytes) * 100
+                          )}%)`
+                        : ''}
+                    </span>
+                  )}
+                  {uploadInfo.phase === 'uploading' && uploadInfo.wireSpeedMBps > 0 && (
+                    <span className="text-sky-300">
+                      · 网络速率 {uploadInfo.wireSpeedMBps.toFixed(1)} MB/s
+                    </span>
+                  )}
+                </div>
+              )}
+              {uploadInfo?.phase === 'uploading' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCancelUpload();
+                  }}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-rose-500/50 hover:bg-rose-500/15 hover:text-rose-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  取消上传
+                </button>
+              )}
             </>
           ) : parsingLocalName ? (
             <>
@@ -106,11 +166,38 @@ export function DemoImporter({
                 拖拽或点击导入 CS2 Demo 文件
               </h2>
               <p className="mt-2 text-sm text-slate-400">
-                支持 <span className="font-mono text-slate-200">.dem</span> 文件（官匹 / 完美 / 5E / FACEIT），自动提取双阵营玩家头像与战绩，免启动 CS2 直接在网页观看 2D 战术回放并聚焦任意玩家视角
+                支持 <span className="font-mono text-slate-200">.dem</span> 文件（官匹 / 完美 / 5E / FACEIT），默认开启 2 MB 分片 Gzip 压缩 + 平滑限速上传，防止占满网卡影响直播与上网
               </p>
               <div className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#5B9BD5] px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-lg shadow-[#5B9BD5]/20 transition group-hover:bg-[#70ace2]">
                 <FileVideo className="h-4 w-4" />
                 <span>选择 .dem 文件</span>
+              </div>
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="mt-5 flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-xs"
+              >
+                <span className="inline-flex items-center gap-1 pr-1 text-slate-400">
+                  <Gauge className="h-3.5 w-3.5 text-[#5B9BD5]" />
+                  上传限速:
+                </span>
+                {SPEED_PRESETS.map((preset) => {
+                  const active = uploadSpeedMBps === preset.value;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => onChangeUploadSpeed(preset.value)}
+                      title={preset.hint}
+                      className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                        active
+                          ? 'bg-[#5B9BD5] text-slate-950 shadow-sm'
+                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
               </div>
             </>
           )}

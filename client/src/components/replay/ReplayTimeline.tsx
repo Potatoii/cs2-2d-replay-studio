@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -71,7 +71,7 @@ function buildWinIcon(round: ReplayRoundData) {
 
 const SPEED_OPTIONS = [0.25, 0.5, 1, 2, 4, 8];
 
-export function ReplayTimeline({
+export const ReplayTimeline = memo(function ReplayTimeline({
   replay,
   roundIdx,
   round,
@@ -232,7 +232,7 @@ export function ReplayTimeline({
   };
 
   return (
-    <div className="z-20 shrink-0 border-t border-slate-800/90 bg-[#0b0f18]/95 px-4 pb-3 pt-2 backdrop-blur-md">
+    <div className="z-20 shrink-0 border-t border-slate-800/90 bg-[#0b0f18]/95 px-4 pb-3 pt-2">
       {/* 回合选择条 */}
       <div className="mb-2 flex items-center gap-1 overflow-x-auto pb-1">
         {replay.rounds.map((r, idx) => {
@@ -497,4 +497,4 @@ export function ReplayTimeline({
       </div>
     </div>
   );
-}
+});

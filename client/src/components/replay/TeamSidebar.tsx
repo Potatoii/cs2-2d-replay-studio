@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Shield, Flame, Eye, RotateCw, Bomb, Wrench } from 'lucide-react';
 import type { ReplayData, ReplayRoundData } from '../../types';
 import {
@@ -31,7 +32,7 @@ interface TeamSidebarProps {
   onSelectPlayer: (idx: number) => void;
 }
 
-export function TeamSidebar({
+export const TeamSidebar = memo(function TeamSidebar({
   side,
   teamName,
   score,
@@ -54,7 +55,7 @@ export function TeamSidebar({
     <aside className="flex w-72 shrink-0 flex-col gap-2 overflow-y-auto px-2 py-2 xl:w-[310px]">
       {/* 队伍头部 */}
       <div
-        className={`flex items-center justify-between rounded-xl border ${accentBorder} ${headerBg} px-3.5 py-2.5 backdrop-blur-md`}
+        className={`flex items-center justify-between rounded-xl border ${accentBorder} ${headerBg} px-3.5 py-2.5`}
       >
         <div className="flex min-w-0 items-center gap-2">
           {isCt ? (
@@ -370,4 +371,4 @@ export function TeamSidebar({
       </div>
     </aside>
   );
-}
+});
