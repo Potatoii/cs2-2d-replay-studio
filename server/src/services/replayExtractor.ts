@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import {
-  listGameEvents,
+  parseEvent,
   parseEvents,
   parseGrenades,
   parseTicks,
@@ -30,7 +30,7 @@ import type {
 } from '../types';
 import { getMapMeta, prewarmMapRadars } from './mapRadarService';
 
-const REPLAY_CACHE_VERSION = 6;
+const REPLAY_CACHE_VERSION = 7;
 const SAMPLE_STEP = 8; // 8 Hz (每 8 tick 一帧，前端 60fps 线性插值极丝滑)
 
 interface RawEventRow {
@@ -263,7 +263,7 @@ export function getReplayCachePath(demoId: string): string {
 }
 
 export function deleteReplayCache(demoId: string): void {
-  for (const v of [1, 2, 3, 4, 5, REPLAY_CACHE_VERSION]) {
+  for (const v of [1, 2, 3, 4, 5, 6, REPLAY_CACHE_VERSION]) {
     const p = path.join(REPLAYS_DIR, `${demoId}_v${v}.json`);
     try {
       if (fs.existsSync(p)) fs.unlinkSync(p);
@@ -279,7 +279,12 @@ export async function getOrBuildReplay(demo: ParsedDemo): Promise<ReplayData> {
   if (fs.existsSync(cachePath)) {
     try {
       const cached = JSON.parse(fs.readFileSync(cachePath, 'utf-8')) as ReplayData;
-      if (cached && cached.version === REPLAY_CACHE_VERSION && Array.isArray(cached.rounds)) {
+      if (
+        cached &&
+        cached.version === REPLAY_CACHE_VERSION &&
+        Array.isArray(cached.rounds) &&
+        cached.rounds.length > 0
+      ) {
         void prewarmMapRadars(demo.mapName);
         return cached;
       }
@@ -289,9 +294,11 @@ export async function getOrBuildReplay(demo: ParsedDemo): Promise<ReplayData> {
   }
 
   const [replay] = await Promise.all([buildReplay(demo), prewarmMapRadars(demo.mapName)]);
-  const tmpPath = `${cachePath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(replay), 'utf-8');
-  fs.renameSync(tmpPath, cachePath);
+  if (replay.rounds.length > 0) {
+    const tmpPath = `${cachePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(replay), 'utf-8');
+    fs.renameSync(tmpPath, cachePath);
+  }
   return replay;
 }
 
@@ -363,30 +370,40 @@ async function buildReplay(demo: ParsedDemo): Promise<ReplayData> {
   ];
 
   const eventsByName = new Map<string, RawEventRow[]>();
+  const EVENT_PLAYER_PROPS = ['X', 'Y', 'Z', 'yaw', 'team_num', 'has_defuser'];
+  const pushEvent = (name: string, ev: RawEventRow) => {
+    if (typeof ev.tick !== 'number') return;
+    let bucket = eventsByName.get(name);
+    if (!bucket) {
+      bucket = [];
+      eventsByName.set(name, bucket);
+    }
+    bucket.push(ev);
+  };
+
   try {
-    const available = new Set<string>(listGameEvents(filePath) || []);
-    const wanted = TARGET_EVENTS.filter((name) => available.has(name));
-    if (wanted.length > 0) {
-      const allEvents = (parseEvents(filePath, wanted, [
-        'X',
-        'Y',
-        'Z',
-        'yaw',
-        'team_num',
-        'has_defuser',
-      ]) as RawEventRow[]) || [];
-      for (const ev of allEvents) {
-        if (typeof ev.tick !== 'number' || !ev.event_name) continue;
-        let bucket = eventsByName.get(ev.event_name);
-        if (!bucket) {
-          bucket = [];
-          eventsByName.set(ev.event_name, bucket);
+    // 不要按 listGameEvents() 过滤：round_end 等合成事件不在其返回列表中，但 parseEvents 可直接解析
+    const allEvents =
+      (parseEvents(filePath, TARGET_EVENTS, EVENT_PLAYER_PROPS) as RawEventRow[]) || [];
+    for (const ev of allEvents) {
+      if (!ev.event_name) continue;
+      pushEvent(ev.event_name, ev);
+    }
+  } catch (err) {
+    console.warn(
+      '[replayExtractor] parseEvents batch failed, falling back to per-event parseEvent:',
+      err instanceof Error ? err.message : err
+    );
+    for (const name of TARGET_EVENTS) {
+      try {
+        const rows = (parseEvent(filePath, name, EVENT_PLAYER_PROPS) as RawEventRow[]) || [];
+        for (const ev of rows) {
+          pushEvent(name, { ...ev, event_name: name });
         }
-        bucket.push(ev);
+      } catch {
+        // 单个可选事件失败时仅跳过该事件，不影响其他回合与事件
       }
     }
-  } catch {
-    // fallback empty buckets handled below
   }
 
   const getBucket = (name: string): RawEventRow[] => eventsByName.get(name) || [];

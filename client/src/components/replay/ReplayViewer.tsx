@@ -257,8 +257,16 @@ export function ReplayViewer({
 
   if (!round) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[#0b0e14] text-slate-400">
-        该 Demo 未解析出有效回合数据
+      <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-[#0b0e14] text-slate-300">
+        <div className="text-base font-medium">该 Demo 未解析出有效回合数据</div>
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-slate-100 ring-1 ring-slate-700 transition hover:bg-slate-700"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          返回战绩概览
+        </button>
       </div>
     );
   }
