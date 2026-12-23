@@ -94,7 +94,8 @@ export interface UploadDemoOptions {
   signal?: AbortSignal;
 }
 
-const RAW_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB 原始分片（gzip 后约 0.7~1.0 MB）
+const ZIP_CHUNK_SIZE = 256 * 1024; // .zip 256 KB 小分片，杜绝局域网缓冲膨胀
+const DEM_RAW_CHUNK_SIZE = 512 * 1024; // .dem 512 KB 原始分片（gzip 后约 180~240 KB）
 
 async function compressBlobGzip(blob: Blob): Promise<{ bytes: Uint8Array; compressed: boolean }> {
   if (typeof CompressionStream === 'function') {
@@ -135,11 +136,12 @@ export async function uploadDemo(
   onProgress?: (info: UploadProgressInfo) => void,
   options?: UploadDemoOptions
 ): Promise<ParsedDemo> {
-  const maxWireMBps = options?.maxWireMBps ?? 20;
+  const maxWireMBps = options?.maxWireMBps ?? 6;
   const signal = options?.signal;
   const totalRawBytes = file.size;
   const isArchive = file.name.toLowerCase().endsWith('.zip');
-  const totalChunks = Math.max(1, Math.ceil(totalRawBytes / RAW_CHUNK_SIZE));
+  const chunkSize = isArchive ? ZIP_CHUNK_SIZE : DEM_RAW_CHUNK_SIZE;
+  const totalChunks = Math.max(1, Math.ceil(totalRawBytes / chunkSize));
 
   let uploadId: string | null = null;
   let uploadedRawBytes = 0;
@@ -165,8 +167,8 @@ export async function uploadDemo(
         throw new DOMException('Aborted', 'AbortError');
       }
 
-      const start = i * RAW_CHUNK_SIZE;
-      const end = Math.min(totalRawBytes, start + RAW_CHUNK_SIZE);
+      const start = i * chunkSize;
+      const end = Math.min(totalRawBytes, start + chunkSize);
       const rawSlice = file.slice(start, end);
       const { bytes, compressed } = isArchive
         ? { bytes: new Uint8Array(await rawSlice.arrayBuffer()), compressed: false }
@@ -200,8 +202,11 @@ export async function uploadDemo(
       if (maxWireMBps > 0 && i < totalChunks - 1) {
         const elapsedMs = performance.now() - chunkSendStart;
         const targetMs = (wireLen / (maxWireMBps * 1024 * 1024)) * 1000;
-        if (targetMs > elapsedMs) {
-          await abortableSleep(targetMs - elapsedMs, signal);
+        // 自适应呼吸空隙：即使物理链路慢于目标速率，也保证约 45% 空闲窗口不堵死代理与直播
+        const minBreathingMs = Math.min(80, Math.round(elapsedMs * 0.45));
+        const waitMs = Math.max(targetMs - elapsedMs, minBreathingMs);
+        if (waitMs > 0) {
+          await abortableSleep(waitMs, signal);
         }
       }
 

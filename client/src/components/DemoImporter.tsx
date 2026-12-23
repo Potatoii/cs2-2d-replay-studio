@@ -15,9 +15,9 @@ import type { ParsedDemo, WorkspaceDemoFile } from '../types';
 import { formatBytes, formatDuration, formatMapName } from '../utils';
 
 const SPEED_PRESETS: Array<{ value: number; label: string; hint: string }> = [
-  { value: 10, label: '柔和 10 MB/s', hint: '看直播推荐' },
-  { value: 20, label: '均衡 20 MB/s', hint: '默认' },
-  { value: 50, label: '高速 50 MB/s', hint: '千兆闲时' },
+  { value: 4, label: '超稳 4 MB/s', hint: '看直播/游戏零感' },
+  { value: 6, label: '均衡 6 MB/s', hint: '推荐默认（代理延迟 1~2ms）' },
+  { value: 10, label: '较快 10 MB/s', hint: '闲时上传' },
   { value: 0, label: '不限速', hint: '可能占满带宽' },
 ];
 
@@ -167,7 +167,7 @@ export function DemoImporter({
               </h2>
               <p className="mt-2 text-sm text-slate-400">
                 支持直接拖入 <span className="font-mono text-slate-200">.dem</span> 或{' '}
-                <span className="font-mono text-slate-200">.zip</span> 压缩包（完美 / 5E / 官匹 / FACEIT，服务端自动解压）；默认 2 MB 分片限速上传，避免占满网卡影响直播与上网
+                <span className="font-mono text-slate-200">.zip</span> 压缩包（完美 / 5E / 官匹 / FACEIT，服务端自动解压）；默认 256 KB 小分片 + 自适应限速上传，避免占满网卡影响直播与上网
               </p>
               <div className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#5B9BD5] px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-lg shadow-[#5B9BD5]/20 transition group-hover:bg-[#70ace2]">
                 <FileVideo className="h-4 w-4" />

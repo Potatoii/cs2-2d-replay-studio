@@ -40,14 +40,15 @@ export default function App() {
   const [uploadInfo, setUploadInfo] = useState<UploadProgressInfo | null>(null);
   const [uploadSpeedMBps, setUploadSpeedMBps] = useState<number>(() => {
     try {
-      const saved = Number(window.localStorage.getItem('cs2_upload_speed_mbps'));
-      if ([0, 10, 20, 50].includes(saved) && window.localStorage.getItem('cs2_upload_speed_mbps') !== null) {
-        return saved;
+      const raw = window.localStorage.getItem('cs2_upload_speed_mbps_v2');
+      if (raw !== null) {
+        const saved = Number(raw);
+        if ([0, 4, 6, 10].includes(saved)) return saved;
       }
     } catch {
       // ignore
     }
-    return 20;
+    return 6;
   });
   const uploadAbortRef = useRef<AbortController | null>(null);
   const [parsingLocalName, setParsingLocalName] = useState<string | null>(null);
@@ -80,7 +81,7 @@ export default function App() {
   const handleChangeUploadSpeed = (speed: number) => {
     setUploadSpeedMBps(speed);
     try {
-      window.localStorage.setItem('cs2_upload_speed_mbps', String(speed));
+      window.localStorage.setItem('cs2_upload_speed_mbps_v2', String(speed));
     } catch {
       // ignore
     }

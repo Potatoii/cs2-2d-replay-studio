@@ -137,7 +137,7 @@ demoRouter.post('/upload/chunk/init', (req, res) => {
     res.status(400).json({ error: '无效的文件大小（最大支持 1 GB）' });
     return;
   }
-  if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 4096) {
+  if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 16384) {
     res.status(400).json({ error: '无效的分片数量' });
     return;
   }
