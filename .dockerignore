@@ -1,0 +1,16 @@
+.git
+.github
+node_modules
+**/node_modules
+server/dist
+client/dist
+dist
+data
+*.dem
+server.txt
+.env
+.env.local
+*.log
+.DS_Store
+Thumbs.db
+README.md

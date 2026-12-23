@@ -1,0 +1,25 @@
+services:
+  cs2-replay:
+    image: ${IMAGE:-ghcr.io/potatoii/cs2-2d-replay-studio:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cs2-replay-studio
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+      - TZ=${TZ:-Asia/Shanghai}
+      - HTTP_PROXY=${HTTP_PROXY:-}
+      - HTTPS_PROXY=${HTTPS_PROXY:-}
+      - NO_PROXY=${NO_PROXY:-localhost,127.0.0.1}
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3001/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

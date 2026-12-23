@@ -1,0 +1,113 @@
+name: CI/CD (Build, Push & Deploy)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/potatoii/cs2-2d-replay-studio
+
+jobs:
+  build-and-push:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Type-check & build server/client
+        run: |
+          npm --prefix server ci
+          npm --prefix client ci
+          npm --prefix server run build
+          npm --prefix client run build
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,prefix=
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to 192.168.31.254
+    needs: build-and-push
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, cs2-replay]
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deploy with Docker Compose
+        env:
+          DEPLOY_DIR: /opt/cs2-replay-studio
+          IMAGE: ${{ env.IMAGE_NAME }}:latest
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEPLOY_DIR/data/uploads" "$DEPLOY_DIR/data/avatars" "$DEPLOY_DIR/data/radars" "$DEPLOY_DIR/data/replays" "$DEPLOY_DIR/data/exports"
+          cd "$DEPLOY_DIR"
+          IMAGE="$IMAGE" docker compose pull
+          IMAGE="$IMAGE" docker compose up -d --remove-orphans
+
+      - name: Health check
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:3001/api/health > /dev/null; then
+              echo "Health check passed!"
+              exit 0
+            fi
+            echo "Waiting for service... ($i/20)"
+            sleep 2
+          done
+          docker logs --tail 50 cs2-replay-studio
+          exit 1
+
+      - name: Prune dangling images
+        run: docker image prune -f
