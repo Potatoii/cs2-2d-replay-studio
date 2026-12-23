@@ -86,7 +86,7 @@ export function DemoImporter({
         <input
           ref={inputRef}
           type="file"
-          accept=".dem"
+          accept=".dem,.zip"
           className="hidden"
           onChange={(e) => {
             handleFiles(e.target.files);
@@ -107,7 +107,7 @@ export function DemoImporter({
             <>
               <h2 className="text-xl font-bold text-white">
                 {uploadInfo?.phase === 'parsing'
-                  ? '上传完成，正在解析对局与双阵营玩家...'
+                  ? '上传完成，正在解压并解析对局与双阵营玩家...'
                   : `正在分片上传 Demo 文件... ${uploadInfo?.percent ?? 0}%`}
               </h2>
               <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-slate-800">
@@ -166,11 +166,12 @@ export function DemoImporter({
                 拖拽或点击导入 CS2 Demo 文件
               </h2>
               <p className="mt-2 text-sm text-slate-400">
-                支持 <span className="font-mono text-slate-200">.dem</span> 文件（官匹 / 完美 / 5E / FACEIT），默认开启 2 MB 分片 Gzip 压缩 + 平滑限速上传，防止占满网卡影响直播与上网
+                支持直接拖入 <span className="font-mono text-slate-200">.dem</span> 或{' '}
+                <span className="font-mono text-slate-200">.zip</span> 压缩包（完美 / 5E / 官匹 / FACEIT，服务端自动解压）；默认 2 MB 分片限速上传，避免占满网卡影响直播与上网
               </p>
               <div className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#5B9BD5] px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-lg shadow-[#5B9BD5]/20 transition group-hover:bg-[#70ace2]">
                 <FileVideo className="h-4 w-4" />
-                <span>选择 .dem 文件</span>
+                <span>选择 .dem / .zip 文件</span>
               </div>
               <div
                 onClick={(e) => e.stopPropagation()}

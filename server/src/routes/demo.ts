@@ -55,7 +55,13 @@ import {
 } from '../config';
 import { parseDemoFile } from '../services/demoParser';
 import { deleteReplayCache, getOrBuildReplay } from '../services/replayExtractor';
+import { extractFirstDemFromZip } from '../services/zipExtractor';
 import type { ParsedDemo, WorkspaceDemoFile } from '../types';
+
+function isSupportedDemoFileName(name: string): boolean {
+  const low = name.toLowerCase();
+  return low.endsWith('.dem') || low.endsWith('.zip');
+}
 
 ensureDataDirs();
 
@@ -65,7 +71,7 @@ const storage = multer.diskStorage({
     cb(null, UPLOADS_DIR);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.dem';
+    const ext = path.extname(file.originalname).toLowerCase() === '.zip' ? '.zip' : '.dem';
     cb(null, `${Date.now()}_${uuidv4().slice(0, 8)}${ext}`);
   },
 });
@@ -76,10 +82,10 @@ const upload = multer({
     fileSize: 1024 * 1024 * 1024, // 1 GB
   },
   fileFilter: (_req, file, cb) => {
-    if (file.originalname.toLowerCase().endsWith('.dem')) {
+    if (isSupportedDemoFileName(file.originalname)) {
       cb(null, true);
     } else {
-      cb(new Error('仅支持上传 .dem 格式的 CS2 Demo 文件'));
+      cb(new Error('仅支持上传 .dem 或 .zip 格式的 CS2 Demo 文件'));
     }
   },
 });
@@ -123,8 +129,8 @@ demoRouter.post('/upload/chunk/init', (req, res) => {
   const fileSize = Number(req.body?.fileSize);
   const totalChunks = Number(req.body?.totalChunks);
 
-  if (!fileName || !fileName.toLowerCase().endsWith('.dem')) {
-    res.status(400).json({ error: '仅支持上传 .dem 格式的 CS2 Demo 文件' });
+  if (!fileName || !isSupportedDemoFileName(fileName)) {
+    res.status(400).json({ error: '仅支持上传 .dem 或 .zip 格式的 CS2 Demo 文件' });
     return;
   }
   if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_DEMO_SIZE_BYTES) {
@@ -209,7 +215,7 @@ demoRouter.post(
   }
 );
 
-demoRouter.post('/upload/chunk/:uploadId/complete', (req, res) => {
+demoRouter.post('/upload/chunk/:uploadId/complete', async (req, res) => {
   const uploadId = req.params.uploadId;
   const session = chunkSessions.get(uploadId);
   if (!session) {
@@ -224,26 +230,52 @@ demoRouter.post('/upload/chunk/:uploadId/complete', (req, res) => {
   }
 
   removeChunkSession(uploadId, false);
-  const finalPath = path.join(UPLOADS_DIR, `${Date.now()}_${uuidv4().slice(0, 8)}.dem`);
-  let moved = false;
+  const isZip = session.originalName.toLowerCase().endsWith('.zip');
+  const finalDemPath = path.join(UPLOADS_DIR, `${Date.now()}_${uuidv4().slice(0, 8)}.dem`);
+  let readyForParse = false;
 
   try {
-    fs.renameSync(session.tmpPath, finalPath);
-    moved = true;
-    const parsed = parseDemoFile(finalPath, session.originalName, 'upload');
+    let displayName = session.originalName;
+    if (isZip) {
+      const extracted = await extractFirstDemFromZip(
+        session.tmpPath,
+        finalDemPath,
+        MAX_DEMO_SIZE_BYTES
+      );
+      displayName = extracted.demFileName;
+      try {
+        if (fs.existsSync(session.tmpPath)) fs.unlinkSync(session.tmpPath);
+      } catch {
+        // ignore
+      }
+      readyForParse = true;
+    } else {
+      fs.renameSync(session.tmpPath, finalDemPath);
+      readyForParse = true;
+    }
+
+    const parsed = parseDemoFile(finalDemPath, displayName, 'upload');
     const demos = loadDemos();
     demos.unshift(parsed);
     saveDemos(demos);
     res.json({ demo: parsed });
   } catch (err) {
-    const cleanupPath = moved ? finalPath : session.tmpPath;
     try {
-      if (fs.existsSync(cleanupPath)) fs.unlinkSync(cleanupPath);
+      if (fs.existsSync(session.tmpPath)) fs.unlinkSync(session.tmpPath);
     } catch {
       // ignore
     }
+    if (readyForParse) {
+      try {
+        if (fs.existsSync(finalDemPath)) fs.unlinkSync(finalDemPath);
+      } catch {
+        // ignore
+      }
+    }
     res.status(400).json({
-      error: `解析 Demo 失败: ${err instanceof Error ? err.message : String(err)}`,
+      error: `${isZip ? '解压或解析 Demo 失败' : '解析 Demo 失败'}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
     });
   }
 });
@@ -262,29 +294,58 @@ demoRouter.get('/:id', (req, res) => {
   res.json({ demo });
 });
 
-demoRouter.post('/upload', upload.single('demo'), (req, res) => {
+demoRouter.post('/upload', upload.single('demo'), async (req, res) => {
   if (!req.file) {
-    res.status(400).json({ error: '请选择一个 .dem 文件上传' });
+    res.status(400).json({ error: '请选择一个 .dem 或 .zip 文件上传' });
     return;
   }
 
+  // 兼容 multer latin1 编码的中文文件名
+  const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
+  const isZip = originalName.toLowerCase().endsWith('.zip');
+  let targetDemPath = req.file.path;
+
   try {
-    // 兼容 multer latin1 编码的中文文件名
-    const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
-    const parsed = parseDemoFile(req.file.path, originalName, 'upload');
+    let displayName = originalName;
+    if (isZip) {
+      targetDemPath = path.join(UPLOADS_DIR, `${Date.now()}_${uuidv4().slice(0, 8)}.dem`);
+      const extracted = await extractFirstDemFromZip(
+        req.file.path,
+        targetDemPath,
+        MAX_DEMO_SIZE_BYTES
+      );
+      displayName = extracted.demFileName;
+    }
+
+    const parsed = parseDemoFile(targetDemPath, displayName, 'upload');
     const demos = loadDemos();
     demos.unshift(parsed);
     saveDemos(demos);
     res.json({ demo: parsed });
   } catch (err) {
     try {
-      if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      if (targetDemPath !== req.file.path && fs.existsSync(targetDemPath)) {
+        fs.unlinkSync(targetDemPath);
+      }
+      if (!isZip && fs.existsSync(req.file.path)) {
+        fs.unlinkSync(req.file.path);
+      }
     } catch {
       // ignore
     }
     res.status(400).json({
-      error: `解析 Demo 失败: ${err instanceof Error ? err.message : String(err)}`,
+      error: `${isZip ? '解压或解析 Demo 失败' : '解析 Demo 失败'}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
     });
+  } finally {
+    if (isZip) {
+      try {
+        if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch {
+        // ignore
+      }
+    }
   }
 });
 

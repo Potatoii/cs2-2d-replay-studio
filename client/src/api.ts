@@ -138,6 +138,7 @@ export async function uploadDemo(
   const maxWireMBps = options?.maxWireMBps ?? 20;
   const signal = options?.signal;
   const totalRawBytes = file.size;
+  const isArchive = file.name.toLowerCase().endsWith('.zip');
   const totalChunks = Math.max(1, Math.ceil(totalRawBytes / RAW_CHUNK_SIZE));
 
   let uploadId: string | null = null;
@@ -167,7 +168,9 @@ export async function uploadDemo(
       const start = i * RAW_CHUNK_SIZE;
       const end = Math.min(totalRawBytes, start + RAW_CHUNK_SIZE);
       const rawSlice = file.slice(start, end);
-      const { bytes, compressed } = await compressBlobGzip(rawSlice);
+      const { bytes, compressed } = isArchive
+        ? { bytes: new Uint8Array(await rawSlice.arrayBuffer()), compressed: false }
+        : await compressBlobGzip(rawSlice);
       if (compressed) usedCompression = true;
 
       const chunkSendStart = performance.now();
